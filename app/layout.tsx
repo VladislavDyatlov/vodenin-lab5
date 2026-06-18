@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Генератор задач ЛП',
+  title: 'Генератор задач ЗЛП',
   description: 'Учебное приложение по исследованию операций',
 };
 
