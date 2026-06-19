@@ -9,10 +9,15 @@ interface Props {
 }
 
 export default function TableauView({ tableau, n, m, caption }: Props) {
-  const totalVars = n + m;
+  // Определяем общее число переменных в таблице (могут быть искусственные)
+  const totalCols = tableau.rows[0].length - 1; // минус A0
+  const hasArtificial = totalCols > n + m;
   const colHeaders: string[] = [];
   for (let j = 0; j < n; j++) colHeaders.push(`x${j + 1}`);
   for (let j = 0; j < m; j++) colHeaders.push(`s${j + 1}`);
+  if (hasArtificial) {
+    for (let j = 0; j < m; j++) colHeaders.push(`a${j + 1}`);
+  }
 
   return (
     <div className="my-6 rounded-2xl shadow-md border border-slate-200 bg-white overflow-hidden animate-fade-in-up">
@@ -43,7 +48,7 @@ export default function TableauView({ tableau, n, m, caption }: Props) {
                 className="even:bg-slate-50 hover:bg-indigo-50 transition-colors"
               >
                 <td className="border-b border-slate-200 px-4 py-2.5 font-medium text-slate-800">
-                  {varLabel(tableau.basis[r], n)}
+                  {varLabel(tableau.basis[r], n, m)}
                 </td>
                 <td className="border-b border-slate-200 px-4 py-2.5 text-center text-slate-700">
                   {tableau.cb[r]}
@@ -61,7 +66,6 @@ export default function TableauView({ tableau, n, m, caption }: Props) {
                 ))}
               </tr>
             ))}
-            {/* Строка оценок */}
             <tr className="bg-amber-50 font-semibold border-t-2 border-amber-300">
               <td className="px-4 py-3 text-slate-800">Z</td>
               <td className="px-4 py-3"></td>
