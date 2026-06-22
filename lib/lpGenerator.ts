@@ -400,40 +400,53 @@ function generateUnboundedLP(
   maxA: number
 ): GenerationResult {
   const totalVars = n + m;
+
   const B = Array.from({ length: m }, (_, i) => i);
   const xB = B.map(() => randInt(1, 5));
-  const cb = B.map(() => randInt(minC, maxC));
+
+  const cb = B.map(() => -randInt(minC, maxC));
+
+  const unbCol = n - 1;
+  if (unbCol < 0 || unbCol >= n) {
+    return {
+      error: "Некорректное число переменных для неограниченной задачи",
+    } as any;
+  }
+
   const rows: number[][] = [];
   for (let r = 0; r < m; r++) {
     const row = new Array(1 + totalVars).fill(0);
     row[0] = xB[r];
     row[1 + B[r]] = 1;
-    for (let j = 0; j < n; j++) {
-      if (j !== B[r]) row[1 + j] = randInt(minA, maxA);
-    }
-    for (let s = 0; s < m; s++) row[1 + n + s] = randInt(minA, maxA);
+    row[1 + n + r] = 1;
+    row[1 + unbCol] = -randInt(1, maxA);
     rows.push(row);
   }
-  const unbCol = n - 1;
-  for (let r = 0; r < m; r++) rows[r][1 + unbCol] = -randInt(0, maxA);
+
   const originalC: number[] = new Array(totalVars).fill(0);
   B.forEach((bi, r) => (originalC[bi] = cb[r]));
+
   let z_unb = 0;
-  for (let r = 0; r < m; r++) z_unb += cb[r] * rows[r][1 + unbCol];
-  originalC[unbCol] = z_unb - randInt(1, 5);
-  for (let j = 0; j < n; j++) {
-    if (j === unbCol || B.includes(j)) continue;
-    let zj = 0;
-    for (let r = 0; r < m; r++) zj += cb[r] * rows[r][1 + j];
-    originalC[j] = randInt(minC, Math.min(zj, maxC));
+  for (let r = 0; r < m; r++) {
+    z_unb += cb[r] * rows[r][1 + unbCol];
   }
+
+  const delta = randInt(1, z_unb - minC);
+  originalC[unbCol] = z_unb - delta;
+
+  for (let j = 0; j < n; j++) {
+    if (B.includes(j) || j === unbCol) continue;
+    originalC[j] = randInt(minC, maxC);
+  }
+
   const objRow = new Array(1 + totalVars).fill(0);
   objRow[0] = cb.reduce((sum, val, r) => sum + val * rows[r][0], 0);
   for (let p = 0; p < totalVars; p++) {
-    let z_p = 0;
-    for (let r = 0; r < m; r++) z_p += cb[r] * rows[r][1 + p];
-    objRow[1 + p] = z_p - originalC[p];
+    let zp = 0;
+    for (let r = 0; r < m; r++) zp += cb[r] * rows[r][1 + p];
+    objRow[1 + p] = zp - originalC[p];
   }
+
   const finalTableau: TableauData = {
     basis: [...B],
     cb: [...cb],
@@ -445,13 +458,7 @@ function generateUnboundedLP(
   for (let k = 0; k < m; k++) {
     const cur = cloneTableau(revTableaux[revTableaux.length - 1]);
     const sCol = n + k;
-    let pivotRow = -1;
-    for (let r = 0; r < m; r++)
-      if (Math.abs(cur.rows[r][1 + sCol]) > 1e-9) {
-        pivotRow = r;
-        break;
-      }
-    if (pivotRow === -1) return { error: "Обратный шаг невозможен" } as any;
+    const pivotRow = k;
     revTableaux.push(pivot(cur, pivotRow, sCol, originalC));
   }
   const forwardTableaux = revTableaux.reverse();
@@ -463,57 +470,83 @@ function generateUnboundedLP(
 
   obfuscateRows(A, b);
 
-  const newRows = A.map((row, i) => [
-    b[i],
-    ...row,
-    ...Array.from({ length: m }, (_, s) => (s === i ? 1 : 0)),
-  ]);
+  const newRows = A.map((row, i) => {
+    const r = [b[i], ...row];
+    for (let s = 0; s < m; s++) r.push(s === i ? 1 : 0);
+    return r;
+  });
   const newBasis = Array.from({ length: m }, (_, i) => n + i);
   const newCb = new Array(m).fill(0);
   const newObjRow = new Array(1 + n + m).fill(0);
   newObjRow[0] = 0;
   for (let j = 0; j < n; j++) newObjRow[1 + j] = -c[j];
 
-  const newInitialTableau: TableauData = {
+  const initialTableau: TableauData = {
     basis: newBasis,
     cb: newCb,
     rows: newRows,
     objRow: newObjRow,
   };
 
-  const newTableaux = [newInitialTableau];
+  const tableaux = [initialTableau];
   const fullC = [...c, ...new Array(m).fill(0)];
+
   const currentState = {
     basis: [...newBasis],
     cb: [...newCb],
     rows: newRows.map((row) => [...row]),
     objRow: [...newObjRow],
   };
-  for (const bj of B) {
-    const pivotRow = currentState.rows.findIndex(
-      (row) => Math.abs(row[1 + bj]) > 1e-9
-    );
-    if (pivotRow === -1) continue;
-    const tab = pivot(
-      {
-        basis: currentState.basis,
-        cb: currentState.cb,
-        rows: currentState.rows,
-        objRow: currentState.objRow,
-      },
-      pivotRow,
-      bj,
-      fullC
-    );
-    currentState.basis = [...tab.basis];
-    currentState.cb = [...tab.cb];
-    currentState.rows = tab.rows.map((row) => [...row]);
-    currentState.objRow = [...tab.objRow];
-    newTableaux.push(cloneTableau(tab));
+
+  let unboundedColumnIndex: number | null = null;
+
+  const checkUnbounded = () => {
+    return currentState.objRow
+      .slice(1)
+      .findIndex(
+        (val, j) =>
+          val > 1e-9 && currentState.rows.every((row) => row[1 + j] <= 1e-9)
+      );
+  };
+
+  unboundedColumnIndex = checkUnbounded();
+  if (unboundedColumnIndex !== -1) {
+  } else {
+    for (const bj of B) {
+      unboundedColumnIndex = checkUnbounded();
+      if (unboundedColumnIndex !== -1) break;
+
+      const pivotRow = currentState.rows.findIndex(
+        (row) => Math.abs(row[1 + bj]) > 1e-9
+      );
+      if (pivotRow === -1) continue;
+
+      const tab = pivot(
+        {
+          basis: currentState.basis,
+          cb: currentState.cb,
+          rows: currentState.rows,
+          objRow: currentState.objRow,
+        },
+        pivotRow,
+        bj,
+        fullC
+      );
+
+      currentState.basis = [...tab.basis];
+      currentState.cb = [...tab.cb];
+      currentState.rows = tab.rows.map((row) => [...row]);
+      currentState.objRow = [...tab.objRow];
+
+      tableaux.push(cloneTableau(tab));
+
+      unboundedColumnIndex = checkUnbounded();
+      if (unboundedColumnIndex !== -1) break;
+    }
   }
 
-  const pivotInfo = newTableaux.slice(1).map((tab, idx) => {
-    const prev = newTableaux[idx].basis;
+  const pivotInfo = tableaux.slice(1).map((tab, idx) => {
+    const prev = tableaux[idx].basis;
     const curr = tab.basis;
     const entering = curr.find((v) => !prev.includes(v));
     const leaving = prev.find((v) => !curr.includes(v));
@@ -523,15 +556,20 @@ function generateUnboundedLP(
     };
   });
 
+  const message =
+    unboundedColumnIndex !== null && unboundedColumnIndex !== -1
+      ? `Целевая функция неограничена (переменная ${varLabel(
+          unboundedColumnIndex,
+          n,
+          m
+        )} может быть увеличена до бесконечности).`
+      : "Неограниченность не подтверждена (ошибка генерации).";
+
   return {
     problem: { n, m, c, A, b },
-    tableaux: newTableaux,
+    tableaux,
     pivotInfo,
-    message: `Целевая функция неограничена (переменная ${varLabel(
-      unbCol,
-      n,
-      m
-    )} может быть увеличена до бесконечности).`,
+    message,
   };
 }
 

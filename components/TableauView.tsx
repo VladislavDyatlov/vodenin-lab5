@@ -87,3 +87,4 @@ export default function TableauView({ tableau, n, m, caption }: Props) {
     </div>
   );
 }
+ 
