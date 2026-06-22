@@ -88,8 +88,17 @@ function obfuscateRows(A: number[][], b: number[]): void {
     if (dst === src) continue;
     const k = randInt(-2, 2);
     if (k === 0) continue;
-    for (let j = 0; j < A[0].length; j++) A[dst][j] += k * A[src][j];
-    b[dst] += k * b[src];
+
+    let valid = true;
+    const newB = b[dst] + k * b[src];
+    if (newB < 0) valid = false;
+
+    if (valid) {
+      for (let j = 0; j < A[0].length; j++) {
+        A[dst][j] += k * A[src][j];
+      }
+      b[dst] = newB;
+    }
   }
 }
 
@@ -391,6 +400,7 @@ function generateInfeasibleLP(
   };
 }
 
+
 function generateUnboundedLP(
   n: number,
   m: number,
@@ -481,68 +491,80 @@ function generateUnboundedLP(
   newObjRow[0] = 0;
   for (let j = 0; j < n; j++) newObjRow[1 + j] = -c[j];
 
-  const initialTableau: TableauData = {
-    basis: newBasis,
-    cb: newCb,
-    rows: newRows,
-    objRow: newObjRow,
-  };
+  const tableaux: TableauData[] = [
+    {
+      basis: [...newBasis],
+      cb: [...newCb],
+      rows: newRows.map((row) => [...row]),
+      objRow: [...newObjRow],
+    },
+  ];
 
-  const tableaux = [initialTableau];
   const fullC = [...c, ...new Array(m).fill(0)];
 
-  const currentState = {
-    basis: [...newBasis],
-    cb: [...newCb],
-    rows: newRows.map((row) => [...row]),
-    objRow: [...newObjRow],
-  };
+  let currentBasis = [...newBasis];
+  let currentCb = [...newCb];
+  let currentRows = newRows.map((row) => [...row]);
+  let currentObjRow = [...newObjRow];
 
   let unboundedColumnIndex: number | null = null;
 
-  const checkUnbounded = () => {
-    return currentState.objRow
-      .slice(1)
-      .findIndex(
-        (val, j) =>
-          val > 1e-9 && currentState.rows.every((row) => row[1 + j] <= 1e-9)
-      );
-  };
-
-  unboundedColumnIndex = checkUnbounded();
-  if (unboundedColumnIndex !== -1) {
-  } else {
-    for (const bj of B) {
-      unboundedColumnIndex = checkUnbounded();
-      if (unboundedColumnIndex !== -1) break;
-
-      const pivotRow = currentState.rows.findIndex(
-        (row) => Math.abs(row[1 + bj]) > 1e-9
-      );
-      if (pivotRow === -1) continue;
-
-      const tab = pivot(
-        {
-          basis: currentState.basis,
-          cb: currentState.cb,
-          rows: currentState.rows,
-          objRow: currentState.objRow,
-        },
-        pivotRow,
-        bj,
-        fullC
-      );
-
-      currentState.basis = [...tab.basis];
-      currentState.cb = [...tab.cb];
-      currentState.rows = tab.rows.map((row) => [...row]);
-      currentState.objRow = [...tab.objRow];
-
-      tableaux.push(cloneTableau(tab));
-
-      unboundedColumnIndex = checkUnbounded();
-      if (unboundedColumnIndex !== -1) break;
+  while (true) {
+    let enteringCol = -1;
+    for (let j = 0; j < n + m; j++) {
+      if (currentObjRow[1 + j] > 1e-9) {
+        enteringCol = j;
+        break;
+      }
     }
+
+    if (enteringCol === -1) break;
+
+    const allNonPositive = currentRows.every(
+      (row) => row[1 + enteringCol] <= 1e-9
+    );
+
+    if (allNonPositive) {
+      unboundedColumnIndex = enteringCol;
+      break;
+    }
+
+    let pivotRow = -1;
+    let minRatio = Infinity;
+    for (let r = 0; r < m; r++) {
+      const coeff = currentRows[r][1 + enteringCol];
+      if (coeff > 1e-9) {
+        const ratio = currentRows[r][0] / coeff;
+        if (ratio < minRatio - 1e-9) {
+          minRatio = ratio;
+          pivotRow = r;
+        }
+      }
+    }
+
+    if (pivotRow === -1) {
+      unboundedColumnIndex = enteringCol;
+      break;
+    }
+
+    const next = pivot(
+      {
+        basis: currentBasis,
+        cb: currentCb,
+        rows: currentRows,
+        objRow: currentObjRow,
+      },
+      pivotRow,
+      enteringCol,
+      fullC
+    );
+
+    currentBasis = [...next.basis];
+    currentCb = [...next.cb];
+    currentRows = next.rows.map((row) => [...row]);
+    currentObjRow = [...next.objRow];
+
+    tableaux.push(cloneTableau(next));
   }
 
   const pivotInfo = tableaux.slice(1).map((tab, idx) => {
@@ -557,7 +579,7 @@ function generateUnboundedLP(
   });
 
   const message =
-    unboundedColumnIndex !== null && unboundedColumnIndex !== -1
+    unboundedColumnIndex !== null
       ? `Целевая функция неограничена (переменная ${varLabel(
           unboundedColumnIndex,
           n,
@@ -572,6 +594,7 @@ function generateUnboundedLP(
     message,
   };
 }
+
 
 export function generateProblem(
   type: ProblemType,
