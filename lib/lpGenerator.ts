@@ -400,7 +400,6 @@ function generateInfeasibleLP(
   };
 }
 
-
 function generateUnboundedLP(
   n: number,
   m: number,
@@ -411,49 +410,85 @@ function generateUnboundedLP(
 ): GenerationResult {
   const totalVars = n + m;
 
+  // Базис — первые m переменных (как и было)
   const B = Array.from({ length: m }, (_, i) => i);
   const xB = B.map(() => randInt(1, 5));
 
+  // Cb – отрицательные, чтобы была минимизация (оценки в objRow отрицательные для оптимальности)
   const cb = B.map(() => -randInt(minC, maxC));
 
+  // Индекс столбца, по которому будет неограниченность.
+  // Оставляем n-1 (последняя исходная переменная), но можно выбрать случайный небазисный индекс.
   const unbCol = n - 1;
   if (unbCol < 0 || unbCol >= n) {
-    return {
-      error: "Некорректное число переменных для неограниченной задачи",
-    } as any;
+    return { error: "Некорректное число переменных для неограниченной задачи" } as any;
   }
 
+  // Построение строк финальной симплекс-таблицы
   const rows: number[][] = [];
   for (let r = 0; r < m; r++) {
     const row = new Array(1 + totalVars).fill(0);
-    row[0] = xB[r];
-    row[1 + B[r]] = 1;
-    row[1 + n + r] = 1;
-    row[1 + unbCol] = -randInt(1, maxA);
+    row[0] = xB[r];                     // A0 (правая часть)
+    row[1 + B[r]] = 1;                  // базисная переменная
+    row[1 + n + r] = 1;                 // slack-переменная
+    // Все небазисные столбцы будут заполнены ниже отдельным циклом
     rows.push(row);
   }
 
+  // Заполняем ВСЕ небазисные исходные переменные (j < n, j ∉ B)
+  for (let j = 0; j < n; j++) {
+    if (B.includes(j)) continue;
+
+    if (j === unbCol) {
+      // Столбец, отвечающий за неограниченность: все элементы делаем отрицательными
+      for (let r = 0; r < m; r++) {
+        rows[r][1 + j] = -randInt(1, maxA);
+      }
+    } else {
+      // Обычные небазисные столбцы: случайные целые из [minA, maxA]
+      for (let r = 0; r < m; r++) {
+        rows[r][1 + j] = randInt(minA, maxA);
+      }
+    }
+  }
+
+  // Построение originalC (коэффициенты целевой функции)
   const originalC: number[] = new Array(totalVars).fill(0);
+
+  // Для базисных переменных cb уже известны
   B.forEach((bi, r) => (originalC[bi] = cb[r]));
 
-  let z_unb = 0;
-  for (let r = 0; r < m; r++) {
-    z_unb += cb[r] * rows[r][1 + unbCol];
+  // Рассчитываем z_j = Σ cb[r] * row[r][1+j] для всех j и устанавливаем c_j
+  for (let p = 0; p < totalVars; p++) {
+    let zp = 0;
+    for (let r = 0; r < m; r++) {
+      zp += cb[r] * rows[r][1 + p];
+    }
+
+    if (B.includes(p)) {
+      // базисные уже установлены – ничего не делаем
+    } else if (p === unbCol) {
+      // Для неограниченного столбца: оценка zp - c_p должна быть > 0
+      // Делаем c_p = zp - delta, где delta > 0.
+      const z_unb = zp; // zp гарантированно положительно (cb<0, rows<0)
+      const delta = randInt(1, Math.max(1, z_unb - minC));
+      originalC[p] = z_unb - delta;
+    } else {
+      // Для остальных небазисных столбцов: оценка должна быть ≤ 0
+      // c_p = zp + offset (offset ≥ 0)  =>  оценка zp - c_p = -offset ≤ 0
+      const offset = randInt(0, maxC - minC);
+      originalC[p] = zp + offset;
+    }
   }
 
-  const delta = randInt(1, z_unb - minC);
-  originalC[unbCol] = z_unb - delta;
-
-  for (let j = 0; j < n; j++) {
-    if (B.includes(j) || j === unbCol) continue;
-    originalC[j] = randInt(minC, maxC);
-  }
-
+  // Строка целевой функции в финальной таблице
   const objRow = new Array(1 + totalVars).fill(0);
   objRow[0] = cb.reduce((sum, val, r) => sum + val * rows[r][0], 0);
   for (let p = 0; p < totalVars; p++) {
     let zp = 0;
-    for (let r = 0; r < m; r++) zp += cb[r] * rows[r][1 + p];
+    for (let r = 0; r < m; r++) {
+      zp += cb[r] * rows[r][1 + p];
+    }
     objRow[1 + p] = zp - originalC[p];
   }
 
@@ -464,11 +499,12 @@ function generateUnboundedLP(
     objRow,
   };
 
+  // Обратные преобразования (возврат к начальному базису из slack-переменных)
   const revTableaux = [cloneTableau(finalTableau)];
   for (let k = 0; k < m; k++) {
     const cur = cloneTableau(revTableaux[revTableaux.length - 1]);
     const sCol = n + k;
-    const pivotRow = k;
+    const pivotRow = k;   // каждая slack-переменная выводит соответствующую базисную x
     revTableaux.push(pivot(cur, pivotRow, sCol, originalC));
   }
   const forwardTableaux = revTableaux.reverse();
@@ -478,8 +514,10 @@ function generateUnboundedLP(
   const b = init.rows.map((row) => row[0]);
   const c = originalC.slice(0, n);
 
+  // Обфускация строк (линейные комбинации), чтобы задача не выглядела тривиально
   obfuscateRows(A, b);
 
+  // Построение начальной таблицы с базисом из slack-переменных
   const newRows = A.map((row, i) => {
     const r = [b[i], ...row];
     for (let s = 0; s < m; s++) r.push(s === i ? 1 : 0);
@@ -500,6 +538,8 @@ function generateUnboundedLP(
     },
   ];
 
+  // Прямое решение: выполняем симплекс-шаги, пока либо не достигнем оптимума,
+  // либо не обнаружим неограниченность.
   const fullC = [...c, ...new Array(m).fill(0)];
 
   let currentBasis = [...newBasis];
@@ -510,6 +550,7 @@ function generateUnboundedLP(
   let unboundedColumnIndex: number | null = null;
 
   while (true) {
+    // Поиск вводимой переменной (первая положительная оценка)
     let enteringCol = -1;
     for (let j = 0; j < n + m; j++) {
       if (currentObjRow[1 + j] > 1e-9) {
@@ -518,8 +559,9 @@ function generateUnboundedLP(
       }
     }
 
-    if (enteringCol === -1) break;
+    if (enteringCol === -1) break; // оптимальное решение достигнуто (не должно случиться)
 
+    // Проверка неограниченности: все коэффициенты столбца ≤ 0
     const allNonPositive = currentRows.every(
       (row) => row[1 + enteringCol] <= 1e-9
     );
@@ -529,6 +571,7 @@ function generateUnboundedLP(
       break;
     }
 
+    // Обычный шаг: поиск выводимой переменной по минимальному отношению
     let pivotRow = -1;
     let minRatio = Infinity;
     for (let r = 0; r < m; r++) {
@@ -543,6 +586,7 @@ function generateUnboundedLP(
     }
 
     if (pivotRow === -1) {
+      // Формально тоже неограниченность, но по логике выше мы не должны сюда попасть
       unboundedColumnIndex = enteringCol;
       break;
     }
@@ -567,6 +611,7 @@ function generateUnboundedLP(
     tableaux.push(cloneTableau(next));
   }
 
+  // Информация о вводимых/выводимых переменных на каждом шаге
   const pivotInfo = tableaux.slice(1).map((tab, idx) => {
     const prev = tableaux[idx].basis;
     const curr = tab.basis;
@@ -594,7 +639,6 @@ function generateUnboundedLP(
     message,
   };
 }
-
 
 export function generateProblem(
   type: ProblemType,
